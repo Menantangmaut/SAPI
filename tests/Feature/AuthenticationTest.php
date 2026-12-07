@@ -3,8 +3,11 @@
 namespace Tests\Feature;
 
 use App\Enums\UserRole;
+use App\Models\EmployeeProfile;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Log;
 use Tests\TestCase;
 
 class AuthenticationTest extends TestCase
@@ -22,11 +25,13 @@ class AuthenticationTest extends TestCase
     {
         $employee = User::factory()->create([
             'role' => UserRole::Employee->value,
+            'email' => 'pegawai@example.test',
             'password' => 'SecurePass123',
         ]);
+        EmployeeProfile::query()->create(['user_id' => $employee->id, 'employee_number' => 'EMP-LOGIN-1']);
 
         $this->post(route('login.store'), [
-            'email' => $employee->email,
+            'identifier' => 'EMP-LOGIN-1',
             'password' => 'SecurePass123',
         ])->assertRedirect(route('employee.dashboard'));
 
@@ -41,9 +46,62 @@ class AuthenticationTest extends TestCase
         ]);
 
         $this->post(route('login.store'), [
-            'email' => $administrator->email,
+            'identifier' => $administrator->email,
             'password' => 'SecurePass123',
         ])->assertRedirect(route('admin.dashboard'));
+    }
+
+    public function test_employee_cannot_sign_in_using_email_instead_of_employee_number(): void
+    {
+        $employee = User::factory()->create([
+            'role' => UserRole::Employee->value,
+            'email' => 'pegawai@example.test',
+            'password' => 'SecurePass123',
+        ]);
+        EmployeeProfile::query()->create(['user_id' => $employee->id, 'employee_number' => 'EMP-LOGIN-2']);
+
+        $this->post(route('login.store'), [
+            'identifier' => $employee->email,
+            'password' => 'SecurePass123',
+        ])->assertSessionHasErrors('identifier');
+
+        $this->assertGuest();
+    }
+
+    public function test_administrator_cannot_sign_in_using_an_employee_number(): void
+    {
+        $administrator = User::factory()->create([
+            'role' => UserRole::Administrator->value,
+            'password' => 'SecurePass123',
+        ]);
+        EmployeeProfile::query()->create(['user_id' => $administrator->id, 'employee_number' => 'ADMIN-CODE']);
+
+        $this->post(route('login.store'), [
+            'identifier' => 'ADMIN-CODE',
+            'password' => 'SecurePass123',
+        ])->assertSessionHasErrors('identifier');
+
+        $this->assertGuest();
+    }
+
+    public function test_console_administrator_recovery_creates_an_active_admin_and_logs_no_secret(): void
+    {
+        Log::spy();
+
+        $this->artisan('sapi:make-admin')
+            ->expectsQuestion('Nama administrator', 'Administrator Pemulihan')
+            ->expectsQuestion('Alamat email', 'recovery-admin@example.test')
+            ->expectsQuestion('Kata sandi (minimal 12 karakter)', 'RecoverySecure123')
+            ->assertExitCode(0);
+
+        $administrator = User::query()->where('email', 'recovery-admin@example.test')->firstOrFail();
+        $this->assertSame(UserRole::Administrator->value, $administrator->role);
+        $this->assertTrue($administrator->is_active);
+        $this->assertTrue(Hash::check('RecoverySecure123', $administrator->password));
+        Log::shouldHaveReceived('notice')->once()->with(
+            'Administrator account created via sapi:make-admin.',
+            ['administrator_user_id' => $administrator->id],
+        );
     }
 
     public function test_employee_is_forbidden_from_administrator_dashboard(): void
@@ -84,7 +142,7 @@ class AuthenticationTest extends TestCase
             ->get(route('employee.dashboard'))
             ->assertOk()
             ->assertSee('Pegawai SAPI')
-            ->assertSee('Belum ada pencatatan presensi');
+            ->assertSee('Belum presensi');
     }
 
     public function test_user_can_log_out_and_session_is_cleared(): void
@@ -101,8 +159,8 @@ class AuthenticationTest extends TestCase
     public function test_invalid_credentials_return_a_clear_validation_error(): void
     {
         $this->from(route('login'))
-            ->post(route('login.store'), ['email' => 'unknown@example.com', 'password' => 'wrong'])
+            ->post(route('login.store'), ['identifier' => 'unknown@example.com', 'password' => 'wrong'])
             ->assertRedirect(route('login'))
-            ->assertSessionHasErrors(['email' => 'Email atau kata sandi yang Anda masukkan tidak sesuai.']);
+            ->assertSessionHasErrors(['identifier' => 'Kode pegawai/email atau kata sandi yang Anda masukkan tidak sesuai.']);
     }
 }

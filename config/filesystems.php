@@ -32,8 +32,8 @@ return [
 
         'local' => [
             'driver' => 'local',
-            'root' => storage_path('app/private'),
-            'serve' => true,
+            'root' => env('SAPI_PRIVATE_STORAGE_ROOT') ?: storage_path('app/private'),
+            'serve' => false,
             'throw' => false,
             'report' => false,
         ],
@@ -60,6 +60,11 @@ return [
             'report' => false,
         ],
 
+    ],
+
+    'private_workbooks' => [
+        'roster' => env('SAPI_ROSTER_WORKBOOK', 'reference/roster.xlsx'),
+        'export_template' => env('SAPI_EXPORT_TEMPLATE_WORKBOOK', 'reference/summary-template.xlsx'),
     ],
 
     /*

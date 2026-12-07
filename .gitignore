@@ -24,4 +24,22 @@
 _ide_helper.php
 Homestead.json
 Homestead.yaml
+
+# Sensitive files and local test/deployment artifacts
+/storage/app/private/
+**/credential.txt
+*.sqlite
+*.sqlite3
+*.db
+*.sql
+*.sql.gz
+*.dump
+*.bak
+*.backup
+/test-run-temp/
+/review-output/
+/storage/logs/*.log
+/storage/framework/cache/data/*
+/storage/framework/sessions/*
+/storage/framework/views/*
 Thumbs.db

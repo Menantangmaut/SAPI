@@ -4,9 +4,11 @@ namespace App\Console\Commands;
 
 use App\Enums\UserRole;
 use App\Models\User;
+use App\Support\PasswordPolicy;
 use Illuminate\Console\Command;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
-use Illuminate\Validation\Rules\Password;
+use Illuminate\Support\Facades\Log;
 
 class CreateAdministrator extends Command
 {
@@ -22,7 +24,7 @@ class CreateAdministrator extends Command
         $validator = validator(compact('name', 'email', 'password'), [
             'name' => ['required', 'string', 'max:255'],
             'email' => ['required', 'email', 'max:255', 'unique:users,email'],
-            'password' => ['required', 'string', Password::min(12)->mixedCase()->numbers()],
+            'password' => ['required', ...PasswordPolicy::rules()],
         ]);
 
         if ($validator->fails()) {
@@ -33,12 +35,17 @@ class CreateAdministrator extends Command
             return self::FAILURE;
         }
 
-        $administrator = User::query()->create([
+        $administrator = DB::transaction(fn (): User => User::query()->create([
             'name' => $name,
             'email' => $email,
             'password' => Hash::make($password),
+            'role' => UserRole::Administrator->value,
+            'is_active' => true,
+        ]));
+
+        Log::notice('Administrator account created via sapi:make-admin.', [
+            'administrator_user_id' => $administrator->id,
         ]);
-        $administrator->forceFill(['role' => UserRole::Administrator->value])->save();
 
         $this->components->info('Akun administrator berhasil dibuat.');
 
