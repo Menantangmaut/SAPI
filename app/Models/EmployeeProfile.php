@@ -8,7 +8,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 class EmployeeProfile extends Model
 {
     protected $fillable = [
-        'user_id', 'employee_number', 'phone', 'gender', 'address', 'department_id',
+        'user_id', 'employee_number', 'branch', 'phone', 'gender', 'address', 'department_id',
         'position', 'hire_date', 'employment_status',
     ];
 

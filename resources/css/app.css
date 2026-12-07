@@ -5,4 +5,141 @@
 
 @theme {
     --font-sans: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    --color-slate-50: #f5f5f5;
+    --color-slate-100: #f0f0f0;
+    --color-slate-200: #e5e5e5;
+    --color-slate-300: #d4d4d4;
+    --color-slate-400: #a3a3a3;
+    --color-slate-500: #737373;
+    --color-slate-600: #525252;
+    --color-slate-700: #404040;
+    --color-slate-800: #262626;
+    --color-slate-900: #171717;
+    --color-slate-950: #0a0a0a;
+}
+
+@layer base {
+    html {
+        scroll-behavior: smooth;
+    }
+
+    body {
+        background-color: #f5f5f5;
+    }
+
+    a,
+    button,
+    input,
+    select,
+    textarea,
+    summary {
+        transition-duration: 180ms;
+        transition-timing-function: cubic-bezier(0.2, 0.7, 0.2, 1);
+    }
+
+    main article {
+        transition-property: border-color, box-shadow, background-color;
+        transition-duration: 180ms;
+        transition-timing-function: cubic-bezier(0.2, 0.7, 0.2, 1);
+    }
+
+    main article:hover {
+        border-color: #d4d4d4;
+    }
+
+    main tbody tr {
+        transition: background-color 160ms ease;
+    }
+
+    main tbody tr:hover {
+        background-color: #fafafa;
+    }
+
+    button:not(:disabled):active {
+        transform: scale(0.985);
+    }
+
+    input:focus-visible,
+    select:focus-visible,
+    textarea:focus-visible,
+    button:focus-visible,
+    a:focus-visible,
+    summary:focus-visible {
+        outline: 2px solid #404040;
+        outline-offset: 2px;
+    }
+
+    [role='status'],
+    [role='alert'] {
+        animation: sapi-toast-enter 200ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
+    }
+
+    [data-modal] {
+        transition: opacity 180ms ease, transform 180ms ease;
+    }
+}
+
+@layer utilities {
+    #app-sidebar a[aria-current='page'] {
+        position: relative;
+        background-color: rgb(255 255 255 / 0.12);
+        color: #fff;
+        box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.12);
+    }
+
+    #app-sidebar a[aria-current='page']::before {
+        position: absolute;
+        inset-block: 0.55rem;
+        inset-inline-start: 0;
+        width: 3px;
+        border-radius: 0 999px 999px 0;
+        background-color: #fff;
+        content: '';
+    }
+
+    a.text-blue-700 {
+        color: #404040;
+    }
+
+    a.text-blue-700:hover {
+        color: #171717;
+    }
+
+    .sapi-loading-spinner {
+        width: 0.9rem;
+        height: 0.9rem;
+        border: 2px solid currentColor;
+        border-right-color: transparent;
+        border-radius: 9999px;
+        animation: sapi-spin 700ms linear infinite;
+    }
+}
+
+@keyframes sapi-toast-enter {
+    from {
+        opacity: 0;
+        transform: translateY(5px);
+    }
+
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+@keyframes sapi-spin {
+    to {
+        transform: rotate(360deg);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+        scroll-behavior: auto !important;
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+    }
 }

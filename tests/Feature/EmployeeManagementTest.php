@@ -88,6 +88,73 @@ class EmployeeManagementTest extends TestCase
         $this->assertDatabaseHas('employee_profiles', ['user_id' => $employee->id, 'employee_number' => 'EMP-NEW']);
     }
 
+    public function test_administrator_update_without_email_preserves_existing_email(): void
+    {
+        $administrator = $this->administrator();
+        $employee = $this->employee('Email Tetap', 'EMP-EMAIL');
+        $employee->update(['email' => 'pegawai-lama@example.test']);
+        $payload = $this->employeeData();
+        unset($payload['email']);
+        $payload['employee_number'] = 'EMP-EMAIL-UPDATED';
+        $payload['password'] = '';
+        $payload['password_confirmation'] = '';
+
+        $this->actingAs($administrator)
+            ->put(route('admin.employees.update', $employee), $payload)
+            ->assertRedirect(route('admin.employees.show', $employee));
+
+        $this->assertSame('pegawai-lama@example.test', $employee->fresh()->email);
+        $this->assertSame('EMP-EMAIL-UPDATED', $employee->employeeProfile->fresh()->employee_number);
+    }
+
+    public function test_administrator_update_validates_and_uniquely_checks_optional_email(): void
+    {
+        $administrator = $this->administrator();
+        $employee = $this->employee('Email Target', 'EMP-EMAIL-TARGET');
+        $otherEmployee = $this->employee('Email Existing', 'EMP-EMAIL-EXISTING');
+        $payload = [...$this->employeeData(), 'password' => '', 'password_confirmation' => ''];
+
+        $this->actingAs($administrator)->put(route('admin.employees.update', $employee), [
+            ...$payload,
+            'email' => 'not-an-email',
+        ])->assertSessionHasErrors('email');
+
+        $this->actingAs($administrator)->put(route('admin.employees.update', $employee), [
+            ...$payload,
+            'email' => null,
+        ])->assertSessionHasErrors('email');
+
+        $this->actingAs($administrator)->put(route('admin.employees.update', $employee), [
+            ...$payload,
+            'email' => $otherEmployee->email,
+        ])->assertSessionHasErrors('email');
+
+        $this->actingAs($administrator)->put(route('admin.employees.update', $employee), [
+            ...$payload,
+            'email' => 'pegawai-baru@example.test',
+        ])->assertRedirect(route('admin.employees.show', $employee));
+
+        $this->assertSame('pegawai-baru@example.test', $employee->fresh()->email);
+    }
+
+    public function test_administrator_cannot_create_employee_with_a_weak_password(): void
+    {
+        $administrator = $this->administrator();
+
+        foreach (['Short123', 'weakpassword123', 'WEAKPASSWORD123', 'WeakPasswordXX'] as $password) {
+            $this->actingAs($administrator)
+                ->from(route('admin.employees.create'))
+                ->post(route('admin.employees.store'), [
+                    ...$this->employeeData(),
+                    'password' => $password,
+                    'password_confirmation' => $password,
+                ])
+                ->assertSessionHasErrors('password');
+        }
+
+        $this->assertDatabaseMissing('employee_profiles', ['employee_number' => 'EMP-100']);
+    }
+
     public function test_administrator_can_deactivate_employee_without_deleting_profile_history(): void
     {
         $administrator = $this->administrator();
@@ -103,9 +170,10 @@ class EmployeeManagementTest extends TestCase
     public function test_inactive_employee_cannot_log_in(): void
     {
         $employee = User::factory()->create(['email' => 'inactive@example.test', 'password' => 'SecurePass123', 'is_active' => false]);
+        $employee->employeeProfile()->create(['employee_number' => 'EMP-INACTIVE']);
 
-        $this->post(route('login.store'), ['email' => $employee->email, 'password' => 'SecurePass123'])
-            ->assertSessionHasErrors('email');
+        $this->post(route('login.store'), ['identifier' => 'EMP-INACTIVE', 'password' => 'SecurePass123'])
+            ->assertSessionHasErrors('identifier');
 
         $this->assertGuest();
     }
@@ -169,6 +237,61 @@ class EmployeeManagementTest extends TestCase
 
         $this->actingAs($employee)->put(route('employee.profile.update'), [
             'email' => $employee->email,
+            'current_password' => 'OldPass123',
+            'password' => 'NewSecurePass123',
+            'password_confirmation' => 'NewSecurePass123',
+        ])->assertRedirect(route('employee.profile.show'));
+
+        $this->assertTrue(Hash::check('NewSecurePass123', $employee->fresh()->password));
+    }
+
+    public function test_employee_profile_update_without_email_preserves_existing_email(): void
+    {
+        $employee = User::factory()->create(['email' => 'pegawai@example.test']);
+
+        $this->actingAs($employee)->put(route('employee.profile.update'), [
+            'phone' => '08123456789',
+        ])->assertRedirect(route('employee.profile.show'));
+
+        $this->assertSame('pegawai@example.test', $employee->fresh()->email);
+    }
+
+    public function test_employee_profile_update_accepts_valid_email_and_rejects_invalid_email(): void
+    {
+        $employee = User::factory()->create(['email' => 'pegawai@example.test']);
+
+        $this->actingAs($employee)->put(route('employee.profile.update'), [
+            'email' => 'baru@example.test',
+        ])->assertRedirect(route('employee.profile.show'));
+
+        $this->assertSame('baru@example.test', $employee->fresh()->email);
+
+        $this->actingAs($employee)->put(route('employee.profile.update'), [
+            'email' => 'alamat-bukan-email',
+        ])->assertSessionHasErrors('email');
+
+        $this->assertSame('baru@example.test', $employee->fresh()->email);
+    }
+
+    public function test_employee_profile_password_change_uses_strong_policy_and_requires_current_password(): void
+    {
+        $employee = User::factory()->create(['password' => 'OldPass123']);
+
+        $this->actingAs($employee)->put(route('employee.profile.update'), [
+            'current_password' => 'OldPass123',
+            'password' => 'Short123',
+            'password_confirmation' => 'Short123',
+        ])->assertSessionHasErrors('password');
+
+        $this->assertTrue(Hash::check('OldPass123', $employee->fresh()->password));
+
+        $this->actingAs($employee)->put(route('employee.profile.update'), [
+            'current_password' => 'WrongOldPass123',
+            'password' => 'NewSecurePass123',
+            'password_confirmation' => 'NewSecurePass123',
+        ])->assertSessionHasErrors('current_password');
+
+        $this->actingAs($employee)->put(route('employee.profile.update'), [
             'current_password' => 'OldPass123',
             'password' => 'NewSecurePass123',
             'password_confirmation' => 'NewSecurePass123',

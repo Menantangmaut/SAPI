@@ -5,7 +5,10 @@ namespace App\Http\Controllers\Admin;
 use App\Enums\UserRole;
 use App\Http\Controllers\Controller;
 use App\Models\Department;
+use App\Models\EmployeeAccountAuditLog;
 use App\Models\User;
+use App\Services\MonthlyAttendanceSummaryService;
+use App\Support\PasswordPolicy;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -15,11 +18,12 @@ use Illuminate\View\View;
 
 class EmployeeController extends Controller
 {
-    public function index(Request $request): View
+    public function index(Request $request, MonthlyAttendanceSummaryService $summaries): View
     {
         $employees = User::query()
             ->where('role', UserRole::Employee->value)
             ->with(['employeeProfile.department'])
+            ->withCount('monthlyAttendanceSummaries')
             ->when($request->filled('search'), function (Builder $query) use ($request): void {
                 $search = $request->string('search')->trim()->toString();
                 $query->where(function (Builder $query) use ($search): void {
@@ -31,7 +35,8 @@ class EmployeeController extends Controller
                 'employeeProfile', fn (Builder $profile) => $profile->where('department_id', $request->integer('department_id')),
             ))
             ->when($request->input('status') === 'active', fn (Builder $query) => $query->where('is_active', true))
-            ->when($request->input('status') === 'inactive', fn (Builder $query) => $query->where('is_active', false))
+            ->when($request->input('status') === 'pending', fn (Builder $query) => $query->where('is_active', false)->whereNull('activated_at'))
+            ->when($request->input('status') === 'inactive', fn (Builder $query) => $query->where('is_active', false)->whereNotNull('activated_at'))
             ->latest('id')
             ->paginate(10)
             ->withQueryString();
@@ -39,6 +44,7 @@ class EmployeeController extends Controller
         return view('admin.employees.index', [
             'employees' => $employees,
             'departments' => Department::query()->orderBy('name')->get(),
+            'unmappedHistoricalIdentities' => $summaries->unmappedSourceIdentities(),
         ]);
     }
 
@@ -62,6 +68,7 @@ class EmployeeController extends Controller
                 'password' => $validated['password'],
                 'role' => UserRole::Employee->value,
                 'is_active' => true,
+                'activated_at' => now(),
             ]);
 
             $employee->employeeProfile()->create($this->profileData($validated, $department?->id));
@@ -72,11 +79,14 @@ class EmployeeController extends Controller
         return redirect()->route('admin.employees.show', $employee)->with('status', 'Pegawai berhasil ditambahkan.');
     }
 
-    public function show(User $employee): View
+    public function show(User $employee, MonthlyAttendanceSummaryService $summaries): View
     {
         $this->ensureEmployee($employee);
 
-        return view('admin.employees.show', ['employee' => $employee->load('employeeProfile.department')]);
+        return view('admin.employees.show', [
+            'employee' => $employee->load('employeeProfile.department'),
+            'historicalSummaries' => $summaries->employeeHistory($employee, 120),
+        ]);
     }
 
     public function edit(User $employee): View
@@ -98,16 +108,54 @@ class EmployeeController extends Controller
             $department = filled($validated['department'])
                 ? Department::query()->firstOrCreate(['name' => trim($validated['department'])])
                 : null;
+            $previousValues = [
+                'name' => $employee->name,
+                'email' => $employee->email,
+                'employee_number' => $employee->employeeProfile?->employee_number,
+                'branch' => $employee->employeeProfile?->branch,
+                'department' => $employee->employeeProfile?->department?->name,
+                'position' => $employee->employeeProfile?->position,
+                'employment_status' => $employee->employeeProfile?->employment_status,
+            ];
+            $nextValues = [
+                'name' => $validated['name'],
+                'email' => array_key_exists('email', $validated) ? $validated['email'] : $previousValues['email'],
+                'employee_number' => $validated['employee_number'],
+                'branch' => $validated['branch'] ?? null,
+                'department' => $department?->name,
+                'position' => $validated['position'] ?? null,
+                'employment_status' => $validated['employment_status'],
+            ];
+            $changedFields = array_keys(array_filter(
+                $nextValues,
+                fn (mixed $value, string $field): bool => $value !== $previousValues[$field],
+                ARRAY_FILTER_USE_BOTH,
+            ));
 
             $employee->update([
                 'name' => $validated['name'],
-                'email' => $validated['email'],
+                'email' => array_key_exists('email', $validated) ? $validated['email'] : $employee->email,
             ]);
 
             $employee->employeeProfile()->updateOrCreate(
                 ['user_id' => $employee->id],
                 $this->profileData($validated, $department?->id),
             );
+
+            if ($changedFields !== []) {
+                EmployeeAccountAuditLog::query()->create([
+                    'user_id' => $employee->id,
+                    'administrator_user_id' => auth()->id(),
+                    'action' => in_array('employee_number', $changedFields, true)
+                        ? 'employee_number_changed'
+                        : 'administrative_profile_updated',
+                    'details' => [
+                        'changed_fields' => $changedFields,
+                        'employee_number_from' => $previousValues['employee_number'],
+                        'employee_number_to' => $nextValues['employee_number'],
+                    ],
+                ]);
+            }
         });
 
         return redirect()->route('admin.employees.show', $employee)->with('status', 'Data pegawai berhasil diperbarui.');
@@ -116,7 +164,19 @@ class EmployeeController extends Controller
     public function updateStatus(User $employee): RedirectResponse
     {
         $this->ensureEmployee($employee);
-        $employee->update(['is_active' => ! $employee->is_active]);
+        $isActive = ! $employee->is_active;
+        DB::transaction(function () use ($employee, $isActive): void {
+            $employee->update([
+                'is_active' => $isActive,
+                'activated_at' => $isActive ? ($employee->activated_at ?? now()) : $employee->activated_at,
+            ]);
+            EmployeeAccountAuditLog::query()->create([
+                'user_id' => $employee->id,
+                'administrator_user_id' => auth()->id(),
+                'action' => $isActive ? 'account_activated' : 'account_deactivated',
+                'details' => ['employee_number' => $employee->employeeProfile?->employee_number],
+            ]);
+        });
 
         $message = $employee->is_active ? 'Akun pegawai berhasil diaktifkan.' : 'Akun pegawai berhasil dinonaktifkan.';
 
@@ -134,15 +194,16 @@ class EmployeeController extends Controller
         return [
             'employee_number' => ['required', 'string', 'max:50', $employeeNumberRule],
             'name' => ['required', 'string', 'max:255'],
-            'email' => ['required', 'email', 'max:255', Rule::unique('users', 'email')->ignore($employee?->id)],
+            'email' => [$employee ? 'sometimes' : 'required', 'required', 'email', 'max:255', Rule::unique('users', 'email')->ignore($employee?->id)],
+            'branch' => ['nullable', 'string', 'max:100'],
             'phone' => ['nullable', 'string', 'max:30'],
             'gender' => ['nullable', Rule::in(['laki-laki', 'perempuan'])],
             'address' => ['nullable', 'string', 'max:2000'],
             'department' => ['nullable', 'string', 'max:255'],
             'position' => ['nullable', 'string', 'max:255'],
             'hire_date' => ['nullable', 'date'],
-            'employment_status' => ['required', Rule::in(['tetap', 'kontrak', 'magang', 'honorer'])],
-            'password' => [$employee ? 'nullable' : 'required', 'string', 'min:8', 'confirmed'],
+            'employment_status' => ['required', Rule::in(['belum_terverifikasi', 'tetap', 'kontrak', 'magang', 'honorer'])],
+            'password' => [$employee ? 'nullable' : 'required', ...PasswordPolicy::rules(), 'confirmed'],
         ];
     }
 
@@ -150,6 +211,7 @@ class EmployeeController extends Controller
     {
         return [
             'employee_number' => $validated['employee_number'],
+            'branch' => $validated['branch'] ?? null,
             'phone' => $validated['phone'] ?? null,
             'gender' => $validated['gender'] ?? null,
             'address' => $validated['address'] ?? null,
@@ -171,12 +233,11 @@ class EmployeeController extends Controller
             'employee_number.required' => 'Kode pegawai wajib diisi.',
             'employee_number.unique' => 'Kode pegawai sudah digunakan.',
             'name.required' => 'Nama lengkap wajib diisi.',
-            'email.required' => 'Email wajib diisi.',
             'email.email' => 'Masukkan alamat email yang valid.',
             'email.unique' => 'Email sudah terdaftar.',
             'employment_status.required' => 'Status kepegawaian wajib dipilih.',
             'password.required' => 'Kata sandi awal wajib diisi.',
-            'password.min' => 'Kata sandi minimal 8 karakter.',
+            'password.min' => 'Kata sandi minimal 12 karakter.',
             'password.confirmed' => 'Konfirmasi kata sandi tidak sama.',
         ];
     }
